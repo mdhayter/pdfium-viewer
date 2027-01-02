@@ -1,7 +1,7 @@
 /**
  * Gesture & keyboard navigation controller for single-page PDF viewing.
  * Handles:
- *  - Touchscreen horizontal swipes (with damped drag feedback)
+ *  - Touchscreen horizontal swipes (delegates live drag & slide-reveal animation to viewer)
  *  - Trackpad two-finger horizontal swipes (inertia-safe: 1 gesture = 1 page)
  *  - Keyboard Left / Right arrow keys (plus PageUp/PageDown/Home/End)
  */
@@ -133,14 +133,15 @@ export function evaluateTouchSwipe(dx, dy, durationMs, options = {}) {
  */
 export function attachNavigationHandlers({
   stageEl,
-  visualEl,
-  canGoNext,
-  canGoPrev,
   onNext,
   onPrev,
   onFirst,
   onLast,
   onOpenShortcut,
+  onTouchDragStart,
+  onTouchDragMove,
+  onTouchDragEnd,
+  onTouchDragCancel,
   isNavigationBlocked,
 }) {
   const trackpad = createTrackpadSwipeTracker();
@@ -177,21 +178,14 @@ export function attachNavigationHandlers({
   let touchStartTime = 0;
   let touchLockedAxis = null; // 'x' | 'y' | null
 
-  function resetVisualTransform(animate = true) {
-    if (!visualEl) return;
-    if (animate) {
-      visualEl.classList.add('is-settling');
-    } else {
-      visualEl.classList.remove('is-settling');
-    }
-    visualEl.style.transform = '';
-  }
-
   function handleTouchStart(e) {
     if (isNavigationBlocked?.()) return;
     if (e.touches.length !== 1) {
+      if (touchActive && touchLockedAxis === 'x') {
+        onTouchDragCancel?.();
+      }
       touchActive = false;
-      resetVisualTransform(false);
+      touchLockedAxis = null;
       return;
     }
     const t = e.touches[0];
@@ -200,9 +194,7 @@ export function attachNavigationHandlers({
     touchStartY = t.clientY;
     touchStartTime = performance.now();
     touchLockedAxis = null;
-    if (visualEl) {
-      visualEl.classList.remove('is-settling');
-    }
+    onTouchDragStart?.();
   }
 
   function handleTouchMove(e) {
@@ -212,46 +204,51 @@ export function attachNavigationHandlers({
     const dy = t.clientY - touchStartY;
 
     if (!touchLockedAxis) {
-      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
         touchLockedAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
       }
     }
 
     if (touchLockedAxis === 'x') {
       e.preventDefault();
-      if (visualEl) {
-        // Subtle tactile drag feedback; stronger resistance if at first/last page boundary
-        const atEdge = (dx < 0 && !canGoNext()) || (dx > 0 && !canGoPrev());
-        const damping = atEdge ? 0.16 : 0.42;
-        const maxShift = atEdge ? 32 : 96;
-        const shift = Math.max(-maxShift, Math.min(maxShift, dx * damping));
-        visualEl.style.transform = `translate3d(${shift}px, 0, 0)`;
-      }
+      onTouchDragMove?.(dx);
     }
   }
 
   function handleTouchEnd(e) {
     if (!touchActive) return;
     touchActive = false;
+    const wasHorizontal = touchLockedAxis === 'x';
+    touchLockedAxis = null;
+
     const t = e.changedTouches[0];
-    if (!t) {
-      resetVisualTransform(true);
+    if (!t || !wasHorizontal) {
+      if (wasHorizontal) onTouchDragCancel?.();
       return;
     }
+
     const dx = t.clientX - touchStartX;
     const dy = t.clientY - touchStartY;
     const dt = performance.now() - touchStartTime;
 
-    resetVisualTransform(true);
-
     const action = evaluateTouchSwipe(dx, dy, dt);
-    if (action === 'next') onNext();
-    else if (action === 'prev') onPrev();
+    if (onTouchDragEnd) {
+      onTouchDragEnd(action, dx, dt);
+    } else if (action === 'next') {
+      onNext();
+    } else if (action === 'prev') {
+      onPrev();
+    }
   }
 
   function handleTouchCancel() {
+    if (!touchActive) return;
     touchActive = false;
-    resetVisualTransform(true);
+    const wasHorizontal = touchLockedAxis === 'x';
+    touchLockedAxis = null;
+    if (wasHorizontal) {
+      onTouchDragCancel?.();
+    }
   }
 
   // --- Keyboard shortcuts ---

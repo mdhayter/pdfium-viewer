@@ -85,11 +85,33 @@ body {
   color: var(--text-secondary);
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
 .topbar-nav {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
+}
+
+.topbar-clock {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  padding-left: 10px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.topbar-clock.is-hidden {
+  display: none;
 }
 
 .icon-btn {
@@ -221,6 +243,32 @@ body {
   background: var(--bg-stage);
 }
 
+.page-sheet {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-stage);
+  will-change: transform;
+}
+
+.page-sheet--under {
+  z-index: 1;
+}
+
+.page-sheet--top {
+  z-index: 2;
+}
+
+.page-sheet--top.is-dragging {
+  box-shadow: 0 0 42px rgba(0, 0, 0, 0.8);
+}
+
+.page-sheet.is-hidden {
+  display: none;
+}
+
 .page-canvas {
   display: block;
   max-width: 100%;
@@ -228,15 +276,6 @@ body {
   object-fit: contain;
   background: #ffffff;
   box-shadow: 0 8px 36px rgba(0, 0, 0, 0.55);
-  will-change: transform;
-}
-
-.page-canvas.is-hidden {
-  display: none;
-}
-
-.page-canvas.is-settling {
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* Empty / welcome drop zone */

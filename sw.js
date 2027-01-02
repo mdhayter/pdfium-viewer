@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdfium-viewer-v1';
+const CACHE_NAME = 'pdfium-viewer-v2';
 
 const APP_ASSETS = [
   './',

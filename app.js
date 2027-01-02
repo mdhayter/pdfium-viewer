@@ -7,9 +7,14 @@ const prevBtn = document.getElementById('prevBtn');
 const nextBtn = document.getElementById('nextBtn');
 const pageInput = document.getElementById('pageInput');
 const pageTotalEl = document.getElementById('pageTotal');
+const clockDisplayEl = document.getElementById('clockDisplay');
 const stageEl = document.getElementById('stage');
+const topSheetEl = document.getElementById('topSheet');
+const underSheetEl = document.getElementById('underSheet');
 const canvasEl = document.getElementById('pageCanvas');
 const ctx = canvasEl.getContext('2d', { alpha: false });
+const underCanvasEl = document.getElementById('underCanvas');
+const underCtx = underCanvasEl.getContext('2d', { alpha: false });
 const emptyStateEl = document.getElementById('emptyState');
 const engineStatusEl = document.getElementById('engineStatus');
 const fileInput = document.getElementById('fileInput');
@@ -47,6 +52,75 @@ let pendingOpenReject = null;
 let toastTimer = null;
 let resizeTimer = null;
 
+// Dual-sheet page-turn animation state
+const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+const SLIDE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+let activeTransition = null; // { timer, onTransitionEnd, settleOnly }
+let underPageIndex = null; // page index currently shown/expected on underCanvas
+
+// --- Fullscreen-only local clock (hours & minutes using system locale/12h-24h preference) ---
+const fullscreenMediaQuery = window.matchMedia('(display-mode: fullscreen)');
+let clockInterval = null;
+let clockFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+function isInFullscreen() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    return true;
+  }
+  if (fullscreenMediaQuery.matches) {
+    return true;
+  }
+  // Fallback for ChromeOS / desktop browser fullscreen where viewport covers entire screen
+  if (
+    window.screen &&
+    window.screen.width > 0 &&
+    window.screen.height > 0 &&
+    Math.abs(window.innerWidth - window.screen.width) <= 2 &&
+    Math.abs(window.innerHeight - window.screen.height) <= 2
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function renderClock() {
+  const now = new Date();
+  clockDisplayEl.textContent = clockFormatter.format(now);
+  clockDisplayEl.dateTime = now.toISOString();
+}
+
+function syncClockVisibility() {
+  const fullscreen = isInFullscreen();
+  clockDisplayEl.classList.toggle('is-hidden', !fullscreen);
+
+  if (fullscreen) {
+    // Recreate formatter on fullscreen entry in case OS timezone/format changed
+    clockFormatter = new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    renderClock();
+    if (!clockInterval) {
+      // Lightweight 1s check keeps the minute flip accurate even after device sleep
+      clockInterval = setInterval(renderClock, 1000);
+    }
+  } else if (clockInterval) {
+    clearInterval(clockInterval);
+    clockInterval = null;
+  }
+}
+
+document.addEventListener('fullscreenchange', syncClockVisibility);
+document.addEventListener('webkitfullscreenchange', syncClockVisibility);
+fullscreenMediaQuery.addEventListener('change', syncClockVisibility);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncClockVisibility();
+});
+
+// --- Cache helpers ---
 function getCacheKey(dId, pageIdx, w, h, dpr) {
   return `${dId}:${pageIdx}:${Math.round(w)}x${Math.round(h)}@${Math.round(dpr * 100)}`;
 }
@@ -107,36 +181,131 @@ function updateTopbar() {
   nextBtn.disabled = !hasDoc || currentPage >= pageCount - 1;
 
   emptyStateEl.classList.toggle('is-hidden', hasDoc);
-  canvasEl.classList.toggle('is-hidden', !hasDoc);
+  topSheetEl.classList.toggle('is-hidden', !hasDoc);
+  if (!hasDoc) {
+    underSheetEl.classList.add('is-hidden');
+    underPageIndex = null;
+  }
 }
 
-function paintRenderedPage(entry) {
-  if (canvasEl.width !== entry.pixelWidth || canvasEl.height !== entry.pixelHeight) {
-    canvasEl.width = entry.pixelWidth;
-    canvasEl.height = entry.pixelHeight;
+function paintCanvas(targetCanvas, targetCtx, entry) {
+  if (targetCanvas.width !== entry.pixelWidth || targetCanvas.height !== entry.pixelHeight) {
+    targetCanvas.width = entry.pixelWidth;
+    targetCanvas.height = entry.pixelHeight;
   }
-  canvasEl.style.width = `${entry.cssWidth}px`;
-  canvasEl.style.height = `${entry.cssHeight}px`;
+  targetCanvas.style.width = `${entry.cssWidth}px`;
+  targetCanvas.style.height = `${entry.cssHeight}px`;
 
   if (entry.bitmap) {
-    ctx.drawImage(entry.bitmap, 0, 0, entry.pixelWidth, entry.pixelHeight);
+    targetCtx.drawImage(entry.bitmap, 0, 0, entry.pixelWidth, entry.pixelHeight);
   } else if (entry.pixels) {
     const imgData = new ImageData(
       new Uint8ClampedArray(entry.pixels),
       entry.pixelWidth,
       entry.pixelHeight
     );
-    ctx.putImageData(imgData, 0, 0);
+    targetCtx.putImageData(imgData, 0, 0);
   }
+}
+
+function paintRenderedPage(entry) {
+  paintCanvas(canvasEl, ctx, entry);
+}
+
+function prepareUnderPage(pageIdx) {
+  if (pageIdx < 0 || pageIdx >= pageCount) {
+    hideUnderSheet();
+    return false;
+  }
+
+  const key = getCacheKey(docId, pageIdx, viewportW, viewportH, currentDpr);
+  const cached = pageCache.get(key);
+
+  if (underPageIndex !== pageIdx) {
+    underPageIndex = pageIdx;
+    if (cached) {
+      paintCanvas(underCanvasEl, underCtx, cached);
+    } else if (canvasEl.width > 0 && canvasEl.height > 0) {
+      // Clear to clean white paper sheet while target renders if not yet cached
+      underCanvasEl.width = canvasEl.width;
+      underCanvasEl.height = canvasEl.height;
+      underCanvasEl.style.width = canvasEl.style.width;
+      underCanvasEl.style.height = canvasEl.style.height;
+      underCtx.fillStyle = '#ffffff';
+      underCtx.fillRect(0, 0, underCanvasEl.width, underCanvasEl.height);
+    }
+  } else if (cached) {
+    // Keep cache entry fresh in LRU
+    pageCache.delete(key);
+    pageCache.set(key, cached);
+  }
+
+  underSheetEl.classList.remove('is-hidden');
+  return Boolean(cached);
+}
+
+function hideUnderSheet() {
+  underSheetEl.classList.add('is-hidden');
+  underPageIndex = null;
+}
+
+function resetTopSheetTransform() {
+  topSheetEl.style.transition = '';
+  topSheetEl.style.transform = '';
+  topSheetEl.classList.remove('is-dragging');
+}
+
+function finishActiveTransition() {
+  if (!activeTransition) return;
+  const { timer, onTransitionEnd, settleOnly } = activeTransition;
+  activeTransition = null;
+
+  clearTimeout(timer);
+  topSheetEl.removeEventListener('transitionend', onTransitionEnd);
+
+  if (!settleOnly && pageCount > 0) {
+    const key = getCacheKey(docId, currentPage, viewportW, viewportH, currentDpr);
+    const cached = pageCache.get(key);
+    if (cached) {
+      paintRenderedPage(cached);
+    }
+  }
+
+  resetTopSheetTransform();
+  hideUnderSheet();
+  scheduleNextWork();
+}
+
+function animateTopSheet(targetX, durationMs, settleOnly) {
+  finishActiveTransition();
+
+  const onTransitionEnd = (e) => {
+    if (e.target !== topSheetEl || e.propertyName !== 'transform') return;
+    finishActiveTransition();
+  };
+
+  const timer = setTimeout(finishActiveTransition, durationMs + 70);
+  activeTransition = { timer, onTransitionEnd, settleOnly };
+
+  topSheetEl.addEventListener('transitionend', onTransitionEnd);
+  topSheetEl.style.transition = `transform ${durationMs}ms ${SLIDE_EASING}`;
+  topSheetEl.style.transform = `translate3d(${targetX}px, 0, 0)`;
 }
 
 function scheduleNextWork() {
   if (!pageCount || inFlightRequest) return;
 
-  // Priority order: active page first, then next page, then previous page
+  // Priority order: active page first, then revealed under-page (if dragging), then next, then prev
   const candidates = [currentPage];
-  if (currentPage + 1 < pageCount) candidates.push(currentPage + 1);
-  if (currentPage - 1 >= 0) candidates.push(currentPage - 1);
+  if (underPageIndex !== null && !candidates.includes(underPageIndex)) {
+    candidates.push(underPageIndex);
+  }
+  if (currentPage + 1 < pageCount && !candidates.includes(currentPage + 1)) {
+    candidates.push(currentPage + 1);
+  }
+  if (currentPage - 1 >= 0 && !candidates.includes(currentPage - 1)) {
+    candidates.push(currentPage - 1);
+  }
 
   for (const pageIdx of candidates) {
     const key = getCacheKey(docId, pageIdx, viewportW, viewportH, currentDpr);
@@ -178,24 +347,147 @@ function displayCurrentPage() {
   scheduleNextWork();
 }
 
-function goToPage(targetIndex) {
+/**
+ * Navigate to targetIndex.
+ * @param {number} targetIndex - 0-based page index
+ * @param {object} [opts]
+ * @param {-1|0|1} [opts.animateDir=0] - Slide direction of old page (-1 = left, +1 = right, 0 = instant)
+ */
+function goToPage(targetIndex, { animateDir = 0 } = {}) {
   if (!pageCount) return;
   const clamped = Math.max(0, Math.min(pageCount - 1, targetIndex));
+
+  // Commit any in-flight slide immediately so rapid navigation stays responsive
+  finishActiveTransition();
+
   if (clamped === currentPage) return;
+
+  const shouldAnimate =
+    animateDir !== 0 &&
+    !reducedMotionQuery.matches &&
+    canvasEl.width > 0 &&
+    viewportW > 0;
+
+  if (!shouldAnimate) {
+    currentPage = clamped;
+    displayCurrentPage();
+    return;
+  }
+
+  // Place destination page underneath while current page stays on topSheet
+  prepareUnderPage(clamped);
+
+  // Commit logical page immediately so topbar & prefetch update without waiting
   currentPage = clamped;
-  displayCurrentPage();
+  updateTopbar();
+  scheduleNextWork();
+
+  // Slide old page (topSheet) out in animateDir to uncover the new page underneath
+  topSheetEl.classList.add('is-dragging');
+  topSheetEl.style.transition = '';
+  topSheetEl.style.transform = 'translate3d(0, 0, 0)';
+  // Force style flush so browser starts transition cleanly from 0
+  void topSheetEl.offsetWidth;
+
+  animateTopSheet(animateDir * viewportW, 230, false);
 }
 
 function goNext() {
   if (currentPage < pageCount - 1) {
-    goToPage(currentPage + 1);
+    goToPage(currentPage + 1, { animateDir: -1 });
   }
 }
 
 function goPrev() {
   if (currentPage > 0) {
-    goToPage(currentPage - 1);
+    goToPage(currentPage - 1, { animateDir: 1 });
   }
+}
+
+// --- Live touchscreen drag handlers (slide old page with finger, reveal next underneath) ---
+function handleTouchDragStart() {
+  finishActiveTransition();
+}
+
+function handleTouchDragMove(dx) {
+  if (!pageCount) return;
+
+  const targetPage = dx < 0 ? currentPage + 1 : currentPage - 1;
+  const hasNeighbor = targetPage >= 0 && targetPage < pageCount;
+
+  if (!hasNeighbor) {
+    // At first/last page boundary: rubber-band resistance without revealing anything underneath
+    hideUnderSheet();
+    const damped = Math.sign(dx) * Math.min(36, Math.abs(dx) * 0.18);
+    topSheetEl.classList.remove('is-dragging');
+    topSheetEl.style.transition = '';
+    topSheetEl.style.transform = `translate3d(${damped}px, 0, 0)`;
+    return;
+  }
+
+  prepareUnderPage(targetPage);
+  scheduleNextWork();
+
+  // Slide old page 1:1 with finger, uncovering the target page underneath
+  const clampedDx = Math.max(-viewportW, Math.min(viewportW, dx));
+  topSheetEl.classList.add('is-dragging');
+  topSheetEl.style.transition = '';
+  topSheetEl.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
+}
+
+function handleTouchDragEnd(action, dx, dt) {
+  if (!pageCount) {
+    resetTopSheetTransform();
+    hideUnderSheet();
+    return;
+  }
+
+  const targetPage =
+    action === 'next' ? currentPage + 1 : action === 'prev' ? currentPage - 1 : -1;
+  const canTurn = targetPage >= 0 && targetPage < pageCount;
+
+  if (!canTurn) {
+    // Spring top page back over the under sheet
+    if (Math.abs(dx) <= 1) {
+      resetTopSheetTransform();
+      hideUnderSheet();
+    } else {
+      animateTopSheet(0, 180, true);
+    }
+    return;
+  }
+
+  // Slide old page out in the finger direction (left for next, right for prev)
+  const dir = action === 'next' ? -1 : 1;
+  prepareUnderPage(targetPage);
+  currentPage = targetPage;
+  updateTopbar();
+  scheduleNextWork();
+
+  const remaining = Math.max(0, viewportW - Math.abs(dx));
+  if (reducedMotionQuery.matches || remaining <= 1) {
+    const key = getCacheKey(docId, currentPage, viewportW, viewportH, currentDpr);
+    const cached = pageCache.get(key);
+    if (cached) paintRenderedPage(cached);
+    resetTopSheetTransform();
+    hideUnderSheet();
+    return;
+  }
+
+  const velocity = Math.max(0.65, Math.abs(dx) / Math.max(16, dt));
+  const durationMs = Math.max(120, Math.min(240, Math.round(remaining / (velocity * 1.35))));
+
+  topSheetEl.classList.add('is-dragging');
+  animateTopSheet(dir * viewportW, durationMs, false);
+}
+
+function handleTouchDragCancel() {
+  if (!pageCount) {
+    resetTopSheetTransform();
+    hideUnderSheet();
+    return;
+  }
+  animateTopSheet(0, 180, true);
 }
 
 // --- Worker message handling ---
@@ -248,7 +540,14 @@ worker.addEventListener('message', (event) => {
     const expectedKeyForPage = getCacheKey(docId, msg.pageIndex, viewportW, viewportH, currentDpr);
     if (key === expectedKeyForPage) {
       putPageCache(key, entry);
-      if (msg.pageIndex === currentPage && key === activeKey) {
+
+      // If this page is currently visible on the underneath sheet, paint it immediately
+      if (underPageIndex === msg.pageIndex) {
+        paintCanvas(underCanvasEl, underCtx, entry);
+      }
+
+      // Paint to top canvas if it's the active page and no slide animation is currently sliding the old page off
+      if (msg.pageIndex === currentPage && key === activeKey && !activeTransition) {
         paintRenderedPage(entry);
       }
     } else {
@@ -325,6 +624,7 @@ async function openPdfFile(file, password = '') {
     });
 
     pendingPasswordFile = null;
+    finishActiveTransition();
     clearPageCache();
     inFlightRequest = null;
     docId = nextDocId;
@@ -483,6 +783,8 @@ window.addEventListener('drop', (e) => {
 
 // --- Responsive fit-to-window resize handling ---
 function handleViewportChange() {
+  syncClockVisibility();
+
   const newW = Math.max(1, stageEl.clientWidth);
   const newH = Math.max(1, stageEl.clientHeight);
   const newDpr = window.devicePixelRatio || 1;
@@ -491,6 +793,7 @@ function handleViewportChange() {
     return;
   }
 
+  finishActiveTransition();
   viewportW = newW;
   viewportH = newH;
   currentDpr = newDpr;
@@ -518,14 +821,15 @@ window.addEventListener('resize', handleViewportChange);
 // --- Touch, trackpad, and keyboard navigation ---
 attachNavigationHandlers({
   stageEl,
-  visualEl: canvasEl,
-  canGoNext: () => pageCount > 0 && currentPage < pageCount - 1,
-  canGoPrev: () => pageCount > 0 && currentPage > 0,
   onNext: goNext,
   onPrev: goPrev,
   onFirst: () => goToPage(0),
   onLast: () => goToPage(pageCount - 1),
   onOpenShortcut: promptOpenFile,
+  onTouchDragStart: handleTouchDragStart,
+  onTouchDragMove: handleTouchDragMove,
+  onTouchDragEnd: handleTouchDragEnd,
+  onTouchDragCancel: handleTouchDragCancel,
   isNavigationBlocked: () => passwordDialog.open || pageCount === 0,
 });
 
@@ -568,4 +872,5 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+syncClockVisibility();
 updateTopbar();

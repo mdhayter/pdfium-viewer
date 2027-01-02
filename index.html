@@ -25,39 +25,48 @@
         <div id="docTitle" class="doc-title is-empty" title="Click to open a PDF">No PDF open</div>
       </div>
 
-      <nav class="topbar-nav" aria-label="Page navigation">
-        <button id="prevBtn" class="icon-btn" type="button" title="Previous page (Left arrow)" aria-label="Previous page" disabled>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="15 18 9 12 15 6" />
-          </svg>
-        </button>
+      <div class="topbar-right">
+        <nav class="topbar-nav" aria-label="Page navigation">
+          <button id="prevBtn" class="icon-btn" type="button" title="Previous page (Left arrow)" aria-label="Previous page" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
 
-        <div class="page-counter" aria-live="polite">
-          <input
-            id="pageInput"
-            class="page-input"
-            type="number"
-            inputmode="numeric"
-            min="1"
-            value=""
-            placeholder="–"
-            aria-label="Current page"
-            disabled
-          />
-          <span class="page-sep">/</span>
-          <span id="pageTotal" class="page-total">–</span>
-        </div>
+          <div class="page-counter" aria-live="polite">
+            <input
+              id="pageInput"
+              class="page-input"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              value=""
+              placeholder="–"
+              aria-label="Current page"
+              disabled
+            />
+            <span class="page-sep">/</span>
+            <span id="pageTotal" class="page-total">–</span>
+          </div>
 
-        <button id="nextBtn" class="icon-btn" type="button" title="Next page (Right arrow)" aria-label="Next page" disabled>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="9 18 15 12 9 6" />
-          </svg>
-        </button>
-      </nav>
+          <button id="nextBtn" class="icon-btn" type="button" title="Next page (Right arrow)" aria-label="Next page" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </nav>
+
+        <time id="clockDisplay" class="topbar-clock is-hidden" aria-label="Current time"></time>
+      </div>
     </header>
 
     <main id="stage" class="stage" role="main" tabindex="-1">
-      <canvas id="pageCanvas" class="page-canvas is-hidden" aria-label="PDF page"></canvas>
+      <div id="underSheet" class="page-sheet page-sheet--under is-hidden" aria-hidden="true">
+        <canvas id="underCanvas" class="page-canvas"></canvas>
+      </div>
+      <div id="topSheet" class="page-sheet page-sheet--top is-hidden">
+        <canvas id="pageCanvas" class="page-canvas" aria-label="PDF page"></canvas>
+      </div>
 
       <section id="emptyState" class="empty-state">
         <div class="empty-icon" aria-hidden="true">
